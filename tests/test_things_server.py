@@ -252,6 +252,75 @@ async def test_get_logbook_invalid_period(mocker):
     assert 'Invalid period' in result
 
 
+# --- search_advanced completed_since: filter on stop_date --------------------
+
+@pytest.mark.asyncio
+async def test_search_advanced_completed_since_filters_on_completion_not_creation(mocker):
+    """`last` filters on creation date; completed_since is the completion-date one."""
+    today = datetime.now().date().isoformat()
+    long_ago = (datetime.now() - timedelta(days=60)).date().isoformat()
+    mock_todos = mocker.patch('things.todos', return_value=[
+        {**_completed('a', 'Created long ago, done today', today), 'created': long_ago},
+        _completed('b', 'Done long ago', long_ago),
+    ])
+
+    result = tool_text(await search_advanced(completed_since='7d'))
+
+    assert 'Created long ago, done today' in result
+    assert 'Done long ago' not in result
+    # things.py returns only incomplete items unless told otherwise.
+    mock_todos.assert_called_once_with(status='completed')
+
+
+@pytest.mark.asyncio
+async def test_search_advanced_completed_since_sorts_newest_completion_first(mocker):
+    today = datetime.now().date().isoformat()
+    yesterday = (datetime.now() - timedelta(days=1)).date().isoformat()
+    two_days_ago = (datetime.now() - timedelta(days=2)).date().isoformat()
+    mocker.patch('things.todos', return_value=[
+        _completed('a', 'Two days ago', two_days_ago),
+        _completed('b', 'Today', today),
+        _completed('c', 'Yesterday', yesterday),
+    ])
+
+    result = tool_text(await search_advanced(completed_since='7d'))
+
+    assert result.index('Today') < result.index('Yesterday') < result.index('Two days ago')
+
+
+@pytest.mark.asyncio
+async def test_search_advanced_completed_since_keeps_canceled_status(mocker):
+    today = datetime.now().date().isoformat()
+    mock_todos = mocker.patch('things.todos', return_value=[
+        {**_completed('a', 'Canceled today', today), 'status': 'canceled'},
+    ])
+
+    result = tool_text(await search_advanced(status='canceled', completed_since='7d'))
+
+    assert 'Canceled today' in result
+    mock_todos.assert_called_once_with(status='canceled')
+
+
+@pytest.mark.asyncio
+async def test_search_advanced_completed_since_rejects_incomplete_status(mocker):
+    mock_todos = mocker.patch('things.todos')
+
+    result = tool_text(await search_advanced(status='incomplete', completed_since='7d'))
+
+    assert "cannot be combined with status='incomplete'" in result
+    mock_todos.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_search_advanced_completed_since_invalid_period(mocker):
+    mock_todos = mocker.patch('things.todos')
+
+    result = tool_text(await search_advanced(completed_since='lol'))
+
+    assert 'Invalid completed_since' in result
+    mock_todos.assert_not_called()
+
+
 # --- get_tag_usage (#14) ------------------------------------------------------
 
 def _set_tag_data(mocker, *, tags, open_counts, all_counts):

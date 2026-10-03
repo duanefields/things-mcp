@@ -510,8 +510,21 @@ def _stop_datetime(todo):
         return None
 
 
+def _completed_within(todos, delta):
+    """Todos whose stop_date falls within delta of now, newest stop first."""
+    cutoff = datetime.now() - delta
+    in_window = []
+    for todo in todos or []:
+        stopped = _stop_datetime(todo)
+        if stopped is not None and stopped >= cutoff:
+            in_window.append((stopped, todo))
+    in_window.sort(key=lambda pair: pair[0], reverse=True)
+    return [t for _, t in in_window]
+
+
 @mcp.tool
-async def get_logbook(period: str = "7d", limit: int = 50, offset: int = 0) -> ToolResult:
+async def get_logbook(period: str = "7d", area: str | None = None,
+                      limit: int = 50, offset: int = 0) -> ToolResult:
     """Get completed todos from the Logbook, defaults to the last 7 days
 
     Filtered on when each item was completed rather than created, so a task
@@ -522,6 +535,10 @@ async def get_logbook(period: str = "7d", limit: int = 50, offset: int = 0) -> T
 
     Args:
         period: Time period to look back (e.g., '3d', '1w', '2m', '1y'). Defaults to '7d'
+        area: Only items under this area UUID, counting the area inherited
+            from an item's project -- which is where most items get theirs.
+            "What did I finish in Health this week" is
+            get_logbook(area=<uuid>, period='7d').
         limit: Maximum number of entries to return. Defaults to 50
         offset: Number of entries to skip from the start (default: 0)
     """
@@ -539,15 +556,10 @@ async def get_logbook(period: str = "7d", limit: int = 50, offset: int = 0) -> T
             "e.g. '7d', '2w', '3m', '1y'."
         )
 
-    cutoff = datetime.now() - delta
-    all_completed = things.tasks(status='completed') or []
-    in_window = []
-    for todo in all_completed:
-        stopped = _stop_datetime(todo)
-        if stopped is not None and stopped >= cutoff:
-            in_window.append((stopped, todo))
-    in_window.sort(key=lambda pair: pair[0], reverse=True)
-    todos = [t for _, t in in_window]
+    todos = _completed_within(things.tasks(status='completed'), delta)
+    if area:
+        todos = [t for t in annotate_areas(todos)
+                 if t.get('effective_area') == area]
 
     return _paginate_result(todos, format_todo, limit, offset, "No items found")
 
@@ -1043,6 +1055,7 @@ async def search_advanced(
     area: str | None = None,
     type: str | None = None,
     last: str | None = None,
+    completed_since: str | None = None,
     limit: int = 50,
     offset: int = 0
 ) -> ToolResult:
@@ -1050,7 +1063,8 @@ async def search_advanced(
 
     The filter counterpart to search_todos, which matches words. Combine
     filters to narrow: everything tagged Waiting in one area, everything with
-    a deadline this month, everything created last week.
+    a deadline this month, everything created last week, everything finished
+    in an area in the last two weeks.
 
     A project appears as one row without the to-dos inside it; use
     get_todos(project_uuid=...) for those.
@@ -1065,7 +1079,13 @@ async def search_advanced(
             that area's projects -- which is nearly all of them, since a to-do
             rarely carries an area of its own. See effective_area.
         type: Filter by item type (to-do, project, heading)
-        last: Filter by creation date (e.g., '3d' for last 3 days, '1w' for last week, '1y' for last year)
+        last: Filter by creation date (e.g., '3d' for last 3 days, '1w' for last week, '1y' for last year).
+            Not completion date -- status='completed' with last='1w' is
+            items created last week. Use completed_since for that.
+        completed_since: Filter by completion date (e.g., '7d', '2w', '3m').
+            Results sort newest-completed first. Implies status='completed'
+            unless status='canceled' is given, which filters on when items
+            were canceled instead.
         limit: Maximum number of items to return (default: 50). Raise it
             when a question needs the whole list weighed rather than a
             sample -- the text says how many were held back.
@@ -1074,6 +1094,20 @@ async def search_advanced(
     err = _validate_pagination(limit, offset)
     if err:
         return _error_result(err)
+    completed_delta = None
+    if completed_since:
+        completed_delta = _parse_logbook_period(completed_since)
+        if completed_delta is None:
+            return _error_result(
+                f"Invalid completed_since {completed_since!r}. Use a number followed "
+                "by d/w/m/y, e.g. '7d', '2w', '3m', '1y'."
+            )
+        if status == 'incomplete':
+            return _error_result(
+                "Error: completed_since cannot be combined with status='incomplete'"
+            )
+        # things.py defaults to incomplete items, none of which have a stop date.
+        status = status or 'completed'
     search_params = {}
     if status:
         search_params["status"] = status
@@ -1093,6 +1127,8 @@ async def search_advanced(
     else:
         todos = things.todos(**search_params)
 
+    if completed_delta is not None:
+        todos = _completed_within(todos, completed_delta)
     if area:
         # Resolved rather than passed to things.py as a TASK.area filter, which
         # only matches items filed directly in the area: on a real database

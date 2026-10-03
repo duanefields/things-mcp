@@ -4,10 +4,12 @@ A to-do almost never carries an area of its own -- 88 of 676 on a real
 database. Answering an area question from the `area` column alone returned 2
 of the 183 to-dos under 🧑🏻‍💻 Fast Wombat. See src/things_mcp/areas.py.
 """
+from datetime import datetime, timedelta
+
 import pytest
 from tests._helpers import tool_text
 from things_mcp.areas import annotate, effective_area, effective_project
-from things_mcp.server import get_todos, search_advanced
+from things_mcp.server import get_logbook, get_todos, search_advanced
 
 
 PROJECTS = {'proj-in-area': 'the-area', 'proj-no-area': None}
@@ -94,6 +96,46 @@ async def test_search_advanced_by_area_does_the_same(mocker):
     ])
 
     result = tool_text(await search_advanced(area='the-area', status='incomplete'))
+
+    assert "Inside a project" in result
+    assert "Somewhere else" not in result
+
+
+@pytest.mark.asyncio
+async def test_get_logbook_by_area_reaches_into_that_areas_projects(mocker):
+    """"What did I finish in this area this week", including the area's projects."""
+    mocker.patch('things_mcp.server.parent_lookup', return_value=LOOKUP)
+    mocker.patch('things_mcp.areas.parent_lookup', return_value=LOOKUP)
+    today = datetime.now().date().isoformat()
+    long_ago = (datetime.now() - timedelta(days=60)).date().isoformat()
+    done = {'type': 'to-do', 'status': 'completed'}
+    mocker.patch('things.tasks', return_value=[
+        {**done, 'uuid': 'a', 'title': 'Filed in the area', 'area': 'the-area', 'stop_date': today},
+        {**done, 'uuid': 'b', 'title': 'Under a heading', 'heading': 'head-1', 'stop_date': today},
+        {**done, 'uuid': 'c', 'title': 'Somewhere else', 'project': 'proj-no-area', 'stop_date': today},
+        {**done, 'uuid': 'd', 'title': 'Finished long ago', 'project': 'proj-in-area', 'stop_date': long_ago},
+    ])
+
+    result = tool_text(await get_logbook(area='the-area', period='7d'))
+
+    assert "Filed in the area" in result
+    assert "Under a heading" in result
+    assert "Somewhere else" not in result
+    assert "Finished long ago" not in result
+
+
+@pytest.mark.asyncio
+async def test_search_advanced_completed_since_combines_with_area(mocker):
+    mocker.patch('things_mcp.server.parent_lookup', return_value=LOOKUP)
+    mocker.patch('things_mcp.areas.parent_lookup', return_value=LOOKUP)
+    today = datetime.now().date().isoformat()
+    done = {'type': 'to-do', 'status': 'completed', 'stop_date': today}
+    mocker.patch('things.todos', return_value=[
+        {**done, 'uuid': 'b', 'title': 'Inside a project', 'project': 'proj-in-area'},
+        {**done, 'uuid': 'd', 'title': 'Somewhere else', 'project': 'proj-no-area'},
+    ])
+
+    result = tool_text(await search_advanced(area='the-area', completed_since='14d'))
 
     assert "Inside a project" in result
     assert "Somewhere else" not in result
