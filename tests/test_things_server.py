@@ -484,6 +484,20 @@ async def test_update_project_reports_a_missing_auth_token(mocker):
 
 
 @pytest.mark.asyncio
+async def test_update_project_moves_the_project_to_another_area(mocker):
+    mocker.patch('things.token', return_value='tok')
+    execute = mocker.patch('things_mcp.server.url_scheme.execute_url')
+
+    result = await update_project(id="p1", area_id="a2")
+
+    assert result == "Updated project with ID: p1"
+    url = execute.call_args.args[0]
+    assert url.startswith("things:///update-project?")
+    assert "id=p1" in url
+    assert "area-id=a2" in url
+
+
+@pytest.mark.asyncio
 async def test_add_tag_creates_a_new_tag(mocker):
     mocker.patch('things.tags', return_value=[{'title': 'work', 'uuid': 'w'}])
     add = mocker.patch('things_mcp.server.url_scheme.add_tag', return_value='NEW-UUID')

@@ -390,6 +390,19 @@ class TestUpdateProject:
         assert "completed=false" in url
         assert "canceled=true" in url
 
+    @patch('things.token')
+    def test_update_project_moves_to_area_by_id(self, mock_token):
+        mock_token.return_value = "auth-token"
+        url = update_project("project-123", area_id="area-456")
+        assert "area-id=area-456" in url
+
+    @patch('things.token')
+    def test_update_project_moves_to_area_by_title(self, mock_token):
+        mock_token.return_value = "auth-token"
+        url = update_project("project-123", area_title="Home Life")
+        assert "area=Home%20Life" in url
+        assert "area-id=" not in url
+
 
 class TestShow:
     """Test the show function."""

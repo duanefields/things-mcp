@@ -2008,7 +2008,9 @@ async def update_project(
     deadline: str | None = None,
     tags: List[str] | None = None,
     completed: bool | None = None,
-    canceled: bool | None = None
+    canceled: bool | None = None,
+    area_id: str | None = None,
+    area_title: str | None = None
 ) -> str:
     """Update an existing project in Things
 
@@ -2024,6 +2026,8 @@ async def update_project(
         tags: New tags
         completed: Mark as completed
         canceled: Mark as canceled
+        area_id: ID of area to move the project into (takes precedence over area_title)
+        area_title: Title of area to move the project into
     """
     try:
         url = url_scheme.update_project(
@@ -2036,7 +2040,9 @@ async def update_project(
             deadline=deadline,
             tags=tags,
             completed=completed,
-            canceled=canceled
+            canceled=canceled,
+            area_id=area_id,
+            area_title=area_title
         )
     except url_scheme.AuthTokenUnavailable as exc:
         return str(exc)
