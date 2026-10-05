@@ -154,46 +154,40 @@ Re-grant afterwards. Note this is undone by an interpreter upgrade, like the app
 
 ## Monitoring
 
-`scripts/healthcheck.sh` checks a running server and reports to a dead-man's-switch service such as
-healthchecks.io. Configure it in `~/.things-mcp/check.env`:
+`/health` makes the call itself, so any HTTP uptime monitor can watch it with no script on the
+host: point it at the public URL, e.g. `https://things.example.com/health`, and treat anything but a
+2xx as down. Uptime Kuma's plain **HTTP(s)** monitor type is enough.
 
-```bash
-HEALTH_URL=http://127.0.0.1:18789/health
-PING_URL=https://hc-ping.com/your-uuid-here
-EXPECTED_PYTHON=/Users/you/.local/share/uv/python/cpython-3.12.13-.../bin/python3.12
-VENV_PYTHON=/Users/you/Code/things-mcp/.venv/bin/python
-MAX_WAL_AGE=0   # staleness check off; see below
+It answers 200 with `"status": "ok"`, or 503 with `status` naming every problem it found,
+comma-separated:
+
+- **`Things 3 is not running`**. Writes are going nowhere.
+- **`database unreadable`**. The database could not be found, or Full Disk Access is missing.
+- **`last write dispatch failed`**. A revoked Apple Events grant leaves Things running and the
+  database fresh -- Things Cloud keeps syncing on its own -- while every URL this server dispatches
+  goes nowhere. Cleared by the next successful write or a restart.
+- **`interpreter moved, re-grant Full Disk Access`**. The early warning for the privacy-approval
+  problem above: an upgrade invalidates the grant, and without this the first symptom is the
+  service hanging on its next restart. Raised while the old process is still up to report it.
+- **`database untouched for <n>s, sync may be dead`**. Only when `THINGS_MCP_MAX_WAL_AGE` is set.
+
+The staleness check is **off by default** and deserves care before you enable it. The write-ahead
+log is only touched when something changes, so its age cannot tell "sync is dead" apart from
+"nobody has changed anything" -- a quiet weekend looks exactly like a broken sync.
+`database_wal_age_seconds` is reported on every request regardless, so watch what an ordinary idle
+stretch looks like for you, then set a threshold in seconds that no genuine absence would reach, in
+the LaunchAgent's environment:
+
+```xml
+    <key>THINGS_MCP_MAX_WAL_AGE</key><string>604800</string>
 ```
 
-```cron
-*/10 * * * * /Users/you/Code/things-mcp/scripts/healthcheck.sh >> /Users/you/.things-mcp/check.log 2>&1
-```
+A monitor alert only says 503; `curl` the endpoint for the reason. No response at all means the
+server is down, or hung on a permission prompt -- the documented failure mode is a hang rather than
+a crash, so give the monitor a timeout.
 
-`chmod 600` the config: the ping URL is a capability, not just an address.
-
-It reports failure on three things:
-
-- **No response.** Either down, or hung on a permission prompt. A timeout is meaningful here, since
-  the documented failure mode is a hang rather than a crash.
-- **Unhealthy.** Things 3 is not running, so writes are going nowhere.
-- **The interpreter moved.** Compares the resolved interpreter against `EXPECTED_PYTHON`. This is
-  the early warning for the privacy-approval problem above: an upgrade invalidates the grant, and
-  without this the first symptom is the service hanging on its next restart. Re-grant Full Disk
-  Access and update `EXPECTED_PYTHON` together.
-
-It can also flag a database that has not been written to recently, but this is **off by default**
-(`MAX_WAL_AGE=0`) and deserves care before you enable it. The write-ahead log is only touched when
-something changes, so its age cannot tell "sync is dead" apart from "nobody has changed anything" --
-a quiet weekend looks exactly like a broken sync. The age is reported on every run regardless, so
-let the log show what an ordinary idle stretch looks like for you, then pick a threshold no genuine
-absence would reach.
-
-An outward ping is what makes the whole machine being gone detectable. A monitor running on the same
-host cannot report its own host's death. Set the expected period to match the cron interval, with a
-grace period of two or three intervals.
-
-Every run is logged, not just failures, so the log doubles as a record of how fresh the database has
-been staying.
+A monitor running on the same host cannot report its own host's death. Cover that separately, with
+something off the machine.
 
 ## Deploying by pushing
 

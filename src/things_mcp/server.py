@@ -6,6 +6,7 @@ import os
 import platform
 import re
 import subprocess
+import sys
 import time
 from collections import Counter, defaultdict
 from datetime import datetime, timedelta
@@ -2154,30 +2155,73 @@ def _things_is_running():
         return None
 
 
+# The interpreter this process started under. sys.executable is the venv's
+# symlink, and resolving it follows uv's unversioned alias to whichever patch
+# release is installed now -- so resolving it again later shows an upgrade the
+# moment it lands, while this process is still running on the old one.
+_STARTUP_PYTHON = os.path.realpath(sys.executable)
+
+
+def _max_wal_age():
+    """The staleness threshold in seconds, from THINGS_MCP_MAX_WAL_AGE; 0 is off.
+
+    Off by default, and think before turning it on. The write-ahead log is only
+    touched when something changes, so its age cannot distinguish "sync is dead"
+    from "nobody has changed anything" -- a quiet weekend looks identical to a
+    broken sync. Pick a number no genuine absence would reach.
+    """
+    try:
+        return float(os.environ.get("THINGS_MCP_MAX_WAL_AGE", "0") or 0)
+    except ValueError:
+        return 0.0
+
+
 @mcp.custom_route("/health", methods=["GET"])
 async def health(request):
     """Unauthenticated health report, for monitoring a remote deployment.
 
-    Surfaces the two ways this server fails without saying so: Things 3 not
-    running, which makes writes vanish, and a database that has not been touched
-    in a long time, which makes reads quietly stale.
+    Surfaces the ways this server fails without saying so: Things 3 not
+    running, which makes writes vanish; a database that cannot be found or has
+    not been touched in a long time, which makes reads quietly wrong or stale;
+    a failed write dispatch; and the interpreter moving out from under its
+    privacy grant.
+
+    The verdict is made here, so the monitor only has to read the status code:
+    200 with ``status`` "ok", or 503 with ``status`` naming every problem found,
+    comma-separated. The other fields are there for whoever curls it next.
     """
     running = _things_is_running()
     wal_age = _wal_age_seconds()
     dispatch = url_scheme.last_dispatch()
 
+    problems = []
+    if not running:
+        problems.append("Things 3 is not running")
+    if wal_age is None:
+        problems.append("database unreadable")
+    elif 0 < _max_wal_age() < wal_age:
+        problems.append(f"database untouched for {round(wal_age)}s, sync may be dead")
+    # A revoked Apple Events grant leaves Things running and the WAL fresh --
+    # Things Cloud keeps syncing on its own -- while every URL this server
+    # dispatches goes nowhere. Only False is a fault: None means nothing has
+    # been dispatched since this process started, the normal state after a
+    # restart.
+    if dispatch["ok"] is False:
+        problems.append("last write dispatch failed")
+    # Reading the Things database needs macOS privacy approval, which is
+    # granted against the interpreter's resolved path. A uv upgrade moves it,
+    # and the server then hangs on its next restart rather than failing, so
+    # the move is flagged while this process is still up to say so. Only the
+    # verdict is published, not the path, since this endpoint is
+    # unauthenticated.
+    if os.path.realpath(sys.executable) != _STARTUP_PYTHON:
+        problems.append("interpreter moved, re-grant Full Disk Access")
+
     return JSONResponse(
         {
-            "status": "ok" if running and wal_age is not None else "degraded",
+            "status": ", ".join(problems) or "ok",
             "things_running": running,
             "database_wal_age_seconds": wal_age,
-            # Reading the Things database needs macOS privacy approval, which is
-            # granted against the interpreter's path -- and that path usually
-            # contains its version. An interpreter upgrade therefore revokes the
-            # approval by moving the binary, and the server then hangs on startup
-            # rather than failing. Reporting the version makes that drift visible
-            # before it bites. The version alone is published, not the path, since
-            # this endpoint is unauthenticated.
             "python_version": platform.python_version(),
             "last_write_dispatch": {
                 "at": (
@@ -2188,7 +2232,8 @@ async def health(request):
                 "ok": dispatch["ok"],
                 "error": dispatch["error"],
             },
-        }
+        },
+        status_code=503 if problems else 200,
     )
 
 

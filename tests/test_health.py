@@ -16,9 +16,13 @@ def reset_dispatch():
     url_scheme._last_dispatch.update({"at": None, "ok": None, "error": None})
 
 
-async def health_json():
+async def health_response():
     response = await health(None)  # pyright: ignore[reportArgumentType]
-    return json.loads(bytes(response.body))
+    return response.status_code, json.loads(bytes(response.body))
+
+
+async def health_json():
+    return (await health_response())[1]
 
 
 @pytest.fixture
@@ -100,30 +104,80 @@ class TestHelpers:
 
 
 class TestHealthEndpoint:
+    """The monitor only reads the status code, so every problem is a 503, named
+    in status for whoever curls it."""
+
     async def test_reports_ok_when_healthy(self):
         with patch("things_mcp.server._things_is_running", return_value=True), patch(
             "things_mcp.server._wal_age_seconds", return_value=12.0
         ):
-            body = await health_json()
+            code, body = await health_response()
+        assert code == 200
         assert body["status"] == "ok"
         assert body["things_running"] is True
         assert body["database_wal_age_seconds"] == 12.0
 
-    async def test_degraded_when_things_is_not_running(self):
+    async def test_fails_when_things_is_not_running(self):
         # The failure that matters: writes are dispatched into nothing.
         with patch("things_mcp.server._things_is_running", return_value=False), patch(
             "things_mcp.server._wal_age_seconds", return_value=12.0
         ):
-            body = await health_json()
-        assert body["status"] == "degraded"
+            code, body = await health_response()
+        assert code == 503
+        assert body["status"] == "Things 3 is not running"
         assert body["things_running"] is False
 
-    async def test_degraded_when_database_is_unreadable(self):
+    async def test_fails_when_database_is_unreadable(self):
         with patch("things_mcp.server._things_is_running", return_value=True), patch(
             "things_mcp.server._wal_age_seconds", return_value=None
         ):
-            body = await health_json()
-        assert body["status"] == "degraded"
+            code, body = await health_response()
+        assert code == 503
+        assert body["status"] == "database unreadable"
+
+    async def test_staleness_is_off_by_default(self, monkeypatch):
+        # A quiet weekend looks identical to a broken sync, so nothing alerts
+        # on age unless a threshold is chosen deliberately.
+        monkeypatch.delenv("THINGS_MCP_MAX_WAL_AGE", raising=False)
+        with patch("things_mcp.server._things_is_running", return_value=True), patch(
+            "things_mcp.server._wal_age_seconds", return_value=10_000_000.0
+        ):
+            code, _ = await health_response()
+        assert code == 200
+
+    async def test_fails_when_the_database_is_older_than_the_threshold(self, monkeypatch):
+        monkeypatch.setenv("THINGS_MCP_MAX_WAL_AGE", "604800")
+        with patch("things_mcp.server._things_is_running", return_value=True), patch(
+            "things_mcp.server._wal_age_seconds", return_value=700_000.4
+        ):
+            code, body = await health_response()
+        assert code == 503
+        assert body["status"] == "database untouched for 700000s, sync may be dead"
+
+    async def test_within_the_threshold_is_ok(self, monkeypatch):
+        monkeypatch.setenv("THINGS_MCP_MAX_WAL_AGE", "604800")
+        with patch("things_mcp.server._things_is_running", return_value=True), patch(
+            "things_mcp.server._wal_age_seconds", return_value=3600.0
+        ):
+            code, _ = await health_response()
+        assert code == 200
+
+    async def test_fails_when_the_interpreter_moves(self, ambient_health, monkeypatch):
+        """A uv upgrade repoints the venv's interpreter while this process keeps
+        running on the old one. Flagged now, because after the next restart the
+        server hangs and cannot say anything."""
+        monkeypatch.setattr("things_mcp.server._STARTUP_PYTHON", "/elsewhere/bin/python3.12")
+        code, body = await health_response()
+        assert code == 503
+        assert body["status"] == "interpreter moved, re-grant Full Disk Access"
+
+    async def test_lists_every_problem(self):
+        with patch("things_mcp.server._things_is_running", return_value=False), patch(
+            "things_mcp.server._wal_age_seconds", return_value=None
+        ):
+            code, body = await health_response()
+        assert code == 503
+        assert body["status"] == "Things 3 is not running, database unreadable"
 
     async def test_surfaces_a_failed_write(self, ambient_health):
         with patch(
@@ -131,13 +185,16 @@ class TestHealthEndpoint:
         ):
             with pytest.raises(subprocess.CalledProcessError):
                 url_scheme.execute_url("things:///add?title=x")
-        body = await health_json()
+        code, body = await health_response()
+        assert code == 503
+        assert body["status"] == "last write dispatch failed"
         assert body["last_write_dispatch"]["ok"] is False
         assert body["last_write_dispatch"]["at"] is not None
         assert body["last_write_dispatch"]["error"]
 
     async def test_no_writes_yet_is_not_an_error(self, ambient_health):
-        body = await health_json()
+        code, body = await health_response()
+        assert code == 200
         assert body["last_write_dispatch"] == {"at": None, "ok": None, "error": None}
 
 
