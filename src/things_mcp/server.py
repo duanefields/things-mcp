@@ -1886,6 +1886,20 @@ async def add_project(
         },
     )
 
+def _update_target_error(id: str, expected_type: str) -> str | None:
+    """Why `id` can't be updated as `expected_type`, or None if it can.
+
+    The URL scheme is fire-and-forget: Things reports nothing back, so an
+    update aimed at an unknown id changes nothing and would otherwise be
+    reported as a success. things.get finds repeating-task templates too.
+    """
+    item = things.get(id)
+    if not isinstance(item, dict):
+        return f"Error: No {expected_type} found with ID '{id}' — nothing was updated"
+    if item.get('type') != expected_type:
+        return f"Error: '{id}' is a {item.get('type')}, not a {expected_type} — nothing was updated"
+    return None
+
 @mcp.tool
 async def update_todo(
     id: str,
@@ -1953,6 +1967,8 @@ async def update_todo(
         )
     except url_scheme.AuthTokenUnavailable as exc:
         return str(exc)
+    if error := _update_target_error(id, 'to-do'):
+        return error
     url_scheme.execute_url(url)
     return f"Updated todo with ID: {id}"
 
@@ -2026,6 +2042,11 @@ async def bulk_update_todos(
     if not token:
         return url_scheme.AUTH_TOKEN_HELP
 
+    # All or nothing: a partial batch is harder to reason about than a refusal.
+    errors = [e for uid in ids if (e := _update_target_error(uid, 'to-do'))]
+    if errors:
+        return "\n".join(errors)
+
     payload = [
         {"type": "to-do", "operation": "update", "id": uid, "attributes": attributes}
         for uid in ids
@@ -2083,6 +2104,8 @@ async def update_project(
         )
     except url_scheme.AuthTokenUnavailable as exc:
         return str(exc)
+    if error := _update_target_error(id, 'project'):
+        return error
     url_scheme.execute_url(url)
     return f"Updated project with ID: {id}"
 
