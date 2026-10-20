@@ -384,7 +384,7 @@ def _captured_json_payload(mock_execute_url):
 
 
 def _todo_by_uuid(uuid):
-    return {'uuid': uuid, 'title': uuid, 'type': 'to-do'}
+    return {'uuid': uuid, 'title': f"Task {uuid}", 'type': 'to-do'}
 
 
 @pytest.mark.asyncio
@@ -422,7 +422,12 @@ async def test_bulk_update_todos_moves_many_in_one_call(mocker):
 
     # Exactly one URL invocation, not N
     assert mock_exec.call_count == 1
-    assert "3 todos" in result
+    assert result == (
+        "Updated 3 to-dos:\n"
+        "- Task u1 (id: u1)\n"
+        "- Task u2 (id: u2)\n"
+        "- Task u3 (id: u3)"
+    )
     payload = _captured_json_payload(mock_exec)
     assert len(payload) == 3
     assert all(p["operation"] == "update" for p in payload)
@@ -562,12 +567,13 @@ async def test_update_project_reports_a_missing_auth_token(mocker):
 @pytest.mark.asyncio
 async def test_update_project_moves_the_project_to_another_area(mocker):
     mocker.patch('things.token', return_value='tok')
-    mocker.patch('things.get', return_value={'uuid': 'p1', 'type': 'project'})
+    mocker.patch('things.get',
+                 return_value={'uuid': 'p1', 'title': 'Garden', 'type': 'project'})
     execute = mocker.patch('things_mcp.server.url_scheme.execute_url')
 
     result = await update_project(id="p1", area_id="a2")
 
-    assert result == "Updated project with ID: p1"
+    assert result == "Updated project: Garden (id: p1)"
     url = execute.call_args.args[0]
     assert url.startswith("things:///update-project?")
     assert "id=p1" in url
@@ -601,16 +607,67 @@ async def test_update_todo_refuses_a_project_id(mocker):
     execute.assert_not_called()
 
 
+# A wrong id that exists still passes the check, so the reply names the item
+# by its title before the update: a mix-up shows on sight.
+
 @pytest.mark.asyncio
-async def test_update_todo_updates_a_known_todo(mocker):
+async def test_update_todo_names_the_todo_it_updated(mocker):
     mocker.patch('things.token', return_value='tok')
-    mocker.patch('things.get', return_value={'uuid': 'u1', 'type': 'to-do'})
+    mocker.patch('things.get',
+                 return_value={'uuid': 'u1', 'title': 'Buy milk', 'type': 'to-do'})
     execute = mocker.patch('things_mcp.server.url_scheme.execute_url')
 
-    result = await update_todo(id="u1", title="New title")
+    result = await update_todo(id="u1", when="today")
 
-    assert result == "Updated todo with ID: u1"
+    assert result == "Updated to-do: Buy milk (id: u1)"
     execute.assert_called_once()
+
+
+@pytest.mark.asyncio
+async def test_update_todo_shows_a_rename_from_the_old_title(mocker):
+    mocker.patch('things.token', return_value='tok')
+    mocker.patch('things.get',
+                 return_value={'uuid': 'u1', 'title': 'Buy milk', 'type': 'to-do'})
+    mocker.patch('things_mcp.server.url_scheme.execute_url')
+
+    result = await update_todo(id="u1", title="Buy oat milk")
+
+    assert result == "Updated to-do: Buy milk → Buy oat milk (id: u1)"
+
+
+@pytest.mark.asyncio
+async def test_update_todo_does_not_show_a_rename_to_the_same_title(mocker):
+    mocker.patch('things.token', return_value='tok')
+    mocker.patch('things.get',
+                 return_value={'uuid': 'u1', 'title': 'Buy milk', 'type': 'to-do'})
+    mocker.patch('things_mcp.server.url_scheme.execute_url')
+
+    result = await update_todo(id="u1", title="Buy milk", deadline="2026-11-01")
+
+    assert result == "Updated to-do: Buy milk (id: u1)"
+
+
+@pytest.mark.asyncio
+async def test_update_project_shows_a_rename_from_the_old_title(mocker):
+    mocker.patch('things.token', return_value='tok')
+    mocker.patch('things.get',
+                 return_value={'uuid': 'p1', 'title': 'Garden', 'type': 'project'})
+    mocker.patch('things_mcp.server.url_scheme.execute_url')
+
+    result = await update_project(id="p1", title="Spring garden")
+
+    assert result == "Updated project: Garden → Spring garden (id: p1)"
+
+
+@pytest.mark.asyncio
+async def test_bulk_update_todos_names_a_single_todo_in_the_singular(mocker):
+    mocker.patch('things.token', return_value='tok')
+    mocker.patch('things.get', side_effect=_todo_by_uuid)
+    mocker.patch('things_mcp.server.url_scheme.execute_url')
+
+    result = await bulk_update_todos(ids=["u1"], completed=True)
+
+    assert result == "Updated 1 to-do:\n- Task u1 (id: u1)"
 
 
 @pytest.mark.asyncio

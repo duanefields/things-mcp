@@ -136,7 +136,7 @@ This is a Model Context Protocol (MCP) server that bridges Claude Desktop with t
    Someday project still shows there, checked in the app. `get_today` needs nothing — things.py's
    `past` filter is `<= today`, so `things.today()`'s unconfirmed-overdue branch already covers it
 
-6. **tests/** - Unit test suite (457 tests)
+6. **tests/** - Unit test suite (461 tests)
    - **conftest.py** - Pytest fixtures and mock data
    - **_helpers.py** - `tool_text()` reads the text channel from a `ToolResult` (or a plain-string result) so text assertions work across both return shapes
    - **test_url_scheme.py** - Tests for URL construction
@@ -157,9 +157,11 @@ This is a Model Context Protocol (MCP) server that bridges Claude Desktop with t
 - Error handling for invalid UUIDs and missing parameters; pagination args validated by `_validate_pagination`
 - **Update tools check the target first**: the URL scheme is fire-and-forget, so Things never says
   an update missed. An unknown id used to change nothing and still return "Updated todo with ID".
-  `_update_target_error` looks the id up with `things.get` (which finds repeating-task templates)
+  `_update_target` looks the id up with `things.get` (which finds repeating-task templates)
   and refuses an unknown id or the wrong type before `update_todo`, `update_project` or
   `bulk_update_todos` dispatch anything. A bulk update with one bad id is refused whole
+  and the success reply names each item by its title before the update (`_updated_line`, with
+  `old → new` for a rename), since a wrong id that exists passes the check and only a title shows it
 - Supports filtering and including nested items via parameters
 - **Upcoming ordering is flatter than area ordering**: `formatters.upcoming_order` sorts on
   `(start_date or deadline, todayIndex, index)` and deliberately does NOT apply `display_order`'s

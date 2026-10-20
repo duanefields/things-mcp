@@ -1886,8 +1886,8 @@ async def add_project(
         },
     )
 
-def _update_target_error(id: str, expected_type: str) -> str | None:
-    """Why `id` can't be updated as `expected_type`, or None if it can.
+def _update_target(id: str, expected_type: str) -> dict | str:
+    """The item `id` names, or an error string if it can't be updated as `expected_type`.
 
     The URL scheme is fire-and-forget: Things reports nothing back, so an
     update aimed at an unknown id changes nothing and would otherwise be
@@ -1898,7 +1898,18 @@ def _update_target_error(id: str, expected_type: str) -> str | None:
         return f"Error: No {expected_type} found with ID '{id}' — nothing was updated"
     if item.get('type') != expected_type:
         return f"Error: '{id}' is a {item.get('type')}, not a {expected_type} — nothing was updated"
-    return None
+    return item
+
+def _updated_line(item: dict, new_title: str | None = None) -> str:
+    """Name the item an update went to, by its title before the update.
+
+    An id that exists but is the wrong one -- the row next to the intended
+    one -- passes _update_target; a title in the reply makes it visible.
+    """
+    name = item['title']
+    if new_title is not None and new_title != name:
+        name = f"{name} → {new_title}"
+    return f"{name} (id: {item['uuid']})"
 
 @mcp.tool
 async def update_todo(
@@ -1967,10 +1978,11 @@ async def update_todo(
         )
     except url_scheme.AuthTokenUnavailable as exc:
         return str(exc)
-    if error := _update_target_error(id, 'to-do'):
-        return error
+    target = _update_target(id, 'to-do')
+    if isinstance(target, str):
+        return target
     url_scheme.execute_url(url)
-    return f"Updated todo with ID: {id}"
+    return f"Updated to-do: {_updated_line(target, title)}"
 
 @mcp.tool
 async def bulk_update_todos(
@@ -2043,9 +2055,11 @@ async def bulk_update_todos(
         return url_scheme.AUTH_TOKEN_HELP
 
     # All or nothing: a partial batch is harder to reason about than a refusal.
-    errors = [e for uid in ids if (e := _update_target_error(uid, 'to-do'))]
+    targets = [_update_target(uid, 'to-do') for uid in ids]
+    errors = [t for t in targets if isinstance(t, str)]
     if errors:
         return "\n".join(errors)
+    items = [t for t in targets if isinstance(t, dict)]
 
     payload = [
         {"type": "to-do", "operation": "update", "id": uid, "attributes": attributes}
@@ -2053,7 +2067,9 @@ async def bulk_update_todos(
     ]
     url = url_scheme.json_command(payload, auth_token=token)
     url_scheme.execute_url(url)
-    return f"Submitted bulk update for {len(ids)} todos"
+    lines = [f"Updated {len(ids)} to-do{'' if len(ids) == 1 else 's'}:"]
+    lines += [f"- {_updated_line(item)}" for item in items]
+    return "\n".join(lines)
 
 @mcp.tool
 async def update_project(
@@ -2104,10 +2120,11 @@ async def update_project(
         )
     except url_scheme.AuthTokenUnavailable as exc:
         return str(exc)
-    if error := _update_target_error(id, 'project'):
-        return error
+    target = _update_target(id, 'project')
+    if isinstance(target, str):
+        return target
     url_scheme.execute_url(url)
-    return f"Updated project with ID: {id}"
+    return f"Updated project: {_updated_line(target, title)}"
 
 @mcp.tool
 async def show_item(
