@@ -96,6 +96,16 @@ class TestHelpers:
         monkeypatch.setenv("THINGSDB", "/nonexistent/main.sqlite")
         assert _wal_age_seconds() is None
 
+    def test_wal_age_falls_back_to_the_default_database_path(self, monkeypatch, tmp_path):
+        # things.py 1.1.0 removed DEFAULT_FILEPATH; with THINGSDB unset the
+        # path now comes from get_default_database_filepath().
+        db = tmp_path / "main.sqlite"
+        (tmp_path / "main.sqlite-wal").write_text("")
+        monkeypatch.delenv("THINGSDB", raising=False)
+        with patch("things_mcp.server.get_default_database_filepath", return_value=str(db)):
+            age = _wal_age_seconds()
+        assert age is not None and age >= 0
+
     def test_wal_age_does_not_open_the_database(self):
         # The endpoint reports on an unreachable database, so reading the path
         # must not go through Database(), whose constructor opens SQLite.

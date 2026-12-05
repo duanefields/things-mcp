@@ -13,7 +13,7 @@ from datetime import datetime, timedelta
 from pathlib import Path
 import anyio
 import things
-from things.database import DEFAULT_FILEPATH, Database
+from things.database import Database, get_default_database_filepath
 from fastmcp import FastMCP
 from mcp.types import Icon
 from fastmcp.tools import ToolResult
@@ -409,10 +409,15 @@ async def get_upcoming(within_days: int | None = None, limit: int = 50,
         return _error_result(err)
     if within_days is not None and within_days < 0:
         return _error_result("Error: within_days must be zero or a positive integer")
-    todos = list(things.upcoming() or [])
-    # things.upcoming() is tasks(start_date="future"), and a repeating task's
-    # future occurrence is not a row with a start date, so none of them are in
-    # there -- on a real database that hid 68 of the 107 rows the app shows.
+    # From things.py 1.1.0, upcoming() also returns each repeating template with
+    # a future next instance -- the only rows that carry next_instance_start_date.
+    # next_occurrences() below already adds those, so keeping them would list
+    # every repeating task twice.
+    todos = [t for t in (things.upcoming() or [])
+             if not t.get('next_instance_start_date')]
+    # A repeating task's future occurrence is not a row with a start date, so
+    # none of them are in there -- on a real database that hid 68 of the 107
+    # rows the app shows.
     today_iso = datetime.now().date().isoformat()
     todos += [t for t in next_occurrences() if t['start_date'] > today_iso]
     # Filter out tasks from Someday projects, then paginate
@@ -2215,7 +2220,7 @@ def _wal_age_seconds():
     a health check that raises is worse than one that reports nothing.
     """
     try:
-        db_path = os.getenv("THINGSDB") or DEFAULT_FILEPATH
+        db_path = os.getenv("THINGSDB") or get_default_database_filepath()
         wal = Path(f"{db_path}-wal")
         return round(time.time() - wal.stat().st_mtime, 1)
     except Exception:

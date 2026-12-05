@@ -142,6 +142,25 @@ async def test_get_upcoming_sorts_a_projection_in_by_date(mocker, repeating):
 
 
 @pytest.mark.asyncio
+async def test_get_upcoming_lists_a_repeating_task_once(mocker, repeating):
+    """things.py 1.1.0's upcoming() returns repeating templates itself, by
+    next_instance_start_date. The projection already covers them, so the
+    template row from upcoming() has to be dropped or the task shows twice."""
+    mocker.patch('things.upcoming', return_value=[
+        {'uuid': 'template', 'title': 'Water the plants', 'type': 'to-do',
+         'start': 'Someday', 'start_date': None,
+         'next_instance_start_date': '2026-09-01', 'today_index': 0, 'index': 0},
+    ])
+    mocker.patch('things.projects', return_value=[])
+    mocker.patch('things_mcp.server.datetime', **{'now.return_value.date.return_value.isoformat.return_value': TODAY})
+    repeating("2026-09-01")
+
+    result = tool_text(await get_upcoming())
+
+    assert result.count("Water the plants") == 1
+
+
+@pytest.mark.asyncio
 async def test_get_today_includes_an_occurrence_that_has_come_due(mocker, repeating):
     """Things only materializes an occurrence into a row when the app next
     opens, so a repeater due today may still be nothing but a template."""
