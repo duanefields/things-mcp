@@ -136,7 +136,7 @@ This is a Model Context Protocol (MCP) server that bridges Claude Desktop with t
    Someday project still shows there, checked in the app. `get_today` needs nothing — things.py's
    `past` filter is `<= today`, so `things.today()`'s unconfirmed-overdue branch already covers it
 
-6. **tests/** - Unit test suite (461 tests)
+6. **tests/** - Unit test suite (479 tests)
    - **conftest.py** - Pytest fixtures and mock data
    - **_helpers.py** - `tool_text()` reads the text channel from a `ToolResult` (or a plain-string result) so text assertions work across both return shapes
    - **test_url_scheme.py** - Tests for URL construction

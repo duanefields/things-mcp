@@ -500,13 +500,14 @@ def _parse_logbook_period(period: str):
     return timedelta(days=int(match.group(1)) * _LOGBOOK_PERIOD_DAYS[match.group(2)])
 
 
-def _stop_datetime(todo):
-    """Parse a todo's stop_date into a naive datetime, or None if absent/unparseable."""
-    stop = todo.get('stop_date')
-    if not stop:
+def _item_datetime(todo, key):
+    """Parse a todo's local-time date field (e.g. 'stop_date', 'created') into a
+    naive datetime, or None if absent/unparseable."""
+    value = todo.get(key)
+    if not value:
         return None
     try:
-        return datetime.fromisoformat(str(stop).replace(' ', 'T'))
+        return datetime.fromisoformat(str(value).replace(' ', 'T'))
     except ValueError:
         return None
 
@@ -523,13 +524,19 @@ def _completed_within(todos, delta):
     return [t for _, t in in_window]
 
 
+def _stop_datetime(todo):
+    """Parse a todo's stop_date into a naive datetime, or None if absent/unparseable."""
+    return _item_datetime(todo, 'stop_date')
+
+
 @mcp.tool
 async def get_logbook(period: str = "7d", area: str | None = None,
-                      limit: int = 50, offset: int = 0) -> ToolResult:
-    """Get completed todos from the Logbook, defaults to the last 7 days
+                      limit: int = 50, offset: int = 0,
+                      project_uuid: str | None = None) -> ToolResult:
+    """Get completed and canceled todos from the Logbook, defaults to the last 7 days
 
-    Filtered on when each item was completed rather than created, so a task
-    made long ago and finished this week is included.
+    Filtered on when each item was completed or canceled rather than created,
+    so a task made long ago and finished this week is included.
 
     A project appears as one row without the to-dos inside it; use
     get_todos(project_uuid=...) for those.
@@ -542,14 +549,17 @@ async def get_logbook(period: str = "7d", area: str | None = None,
             get_logbook(area=<uuid>, period='7d').
         limit: Maximum number of entries to return. Defaults to 50
         offset: Number of entries to skip from the start (default: 0)
+        project_uuid: Optional UUID of a project to filter by; includes items
+            under the project's headings
     """
     err = _validate_pagination(limit, offset)
     if err:
         return _error_result(err)
     # things.last(period, status='completed') filters on creationDate, not
     # stopDate — so tasks created before the window but completed inside it
-    # are invisible (which is most tasks in real use). Fetch all completed
-    # tasks and filter on stop_date in Python.
+    # are invisible (which is most tasks in real use). Fetch all logged
+    # tasks and filter on stop_date in Python. The Logbook holds both
+    # completed and canceled tasks, so query both statuses.
     delta = _parse_logbook_period(period)
     if delta is None:
         return _error_result(
@@ -557,7 +567,10 @@ async def get_logbook(period: str = "7d", area: str | None = None,
             "e.g. '7d', '2w', '3m', '1y'."
         )
 
-    todos = _completed_within(things.tasks(status='completed'), delta)
+    logged = []
+    for status in ('completed', 'canceled'):
+        logged.extend(things.tasks(status=status, project=project_uuid) or [])
+    todos = _completed_within(logged, delta)
     if area:
         todos = [t for t in annotate_areas(todos)
                  if t.get('effective_area') == area]
@@ -1051,9 +1064,11 @@ async def search_todos(query: str, limit: int = 50, offset: int = 0) -> ToolResu
 async def search_advanced(
     status: str | None = None,
     start_date: str | None = None,
+    stop_date: str | None = None,
     deadline: str | None = None,
     tag: str | None = None,
     area: str | None = None,
+    project: str | None = None,
     type: str | None = None,
     last: str | None = None,
     completed_since: str | None = None,
@@ -1073,12 +1088,15 @@ async def search_advanced(
     Args:
         status: Filter by todo status (incomplete, completed, canceled)
         start_date: Filter by start date (YYYY-MM-DD)
+        stop_date: Filter by completion/cancellation date (YYYY-MM-DD with optional
+            operator, e.g. '>=2024-01-01', or 'past'/'future')
         deadline: Filter by deadline (YYYY-MM-DD)
         tag: Filter by tag
         area: Filter by area UUID. Matches on the area an item falls under
             rather than the one it is filed in, so it includes items inside
             that area's projects -- which is nearly all of them, since a to-do
             rarely carries an area of its own. See effective_area.
+        project: Filter by project UUID (includes items under the project's headings)
         type: Filter by item type (to-do, project, heading)
         last: Filter by creation date (e.g., '3d' for last 3 days, '1w' for last week, '1y' for last year).
             Not completion date -- status='completed' with last='1w' is
@@ -1114,10 +1132,14 @@ async def search_advanced(
         search_params["status"] = status
     if start_date:
         search_params["start_date"] = start_date
+    if stop_date:
+        search_params["stop_date"] = stop_date
     if deadline:
         search_params["deadline"] = deadline
     if tag:
         search_params["tag"] = tag
+    if project:
+        search_params["project"] = project
     if last:
         search_params["last"] = last
 
@@ -1141,7 +1163,7 @@ async def search_advanced(
 # Recent items
 @mcp.tool
 async def get_recent(period: str, limit: int = 50, offset: int = 0) -> ToolResult:
-    """Get items created within a period, newest first
+    """Get open (incomplete) items created within a rolling time window, newest first
 
     Filters on creation date, not on when anything was done or scheduled.
 
@@ -1149,7 +1171,8 @@ async def get_recent(period: str, limit: int = 50, offset: int = 0) -> ToolResul
     get_todos(project_uuid=...) for those.
 
     Args:
-        period: Time period (e.g., '3d', '1w', '2m', '1y')
+        period: How far back from now to look (e.g., '1d' = the last 24 hours,
+            '1w', '2m', '1y')
         limit: Maximum number of items to return (default: 50). Raise it
             when a question needs the whole list weighed rather than a
             sample -- the text says how many were held back.
@@ -1158,7 +1181,20 @@ async def get_recent(period: str, limit: int = 50, offset: int = 0) -> ToolResul
     err = _validate_pagination(limit, offset)
     if err:
         return _error_result(err)
-    todos = things.last(period)
+    delta = _parse_logbook_period(period)
+    if delta is None:
+        return _error_result(
+            f"Invalid period {period!r}. Use a number followed by d/w/m/y, "
+            "e.g. '1d', '2w', '3m', '1y'."
+        )
+    # things.last() compares the local-time creation date against SQLite's
+    # UTC 'now', so its window is skewed by the UTC offset (west of UTC, '1d'
+    # misses items from earlier in the day). It also rejects months. Over-fetch
+    # by a day and filter on 'created' (local time) in Python.
+    todos = things.last(f"{delta.days + 1}d") or []
+    cutoff = datetime.now() - delta
+    todos = [t for t in todos
+             if (created := _item_datetime(t, 'created')) is not None and created >= cutoff]
     return _paginate_result(todos, format_todo, limit, offset, f"No items found in the last {period}")
 
 @mcp.tool
@@ -1951,7 +1987,8 @@ async def update_todo(
         list_id: The ID of a project or area to move the to-do into (takes precedence over list)
         heading: The heading title to move the to-do under
         heading_id: The heading ID to move the to-do under (takes precedence over heading)
-        checklist_items: Replace the entire checklist with these items
+        checklist_items: Replace the entire checklist with these items. Pass an
+            empty list to clear the checklist.
         prepend_checklist_items: Add these items to the start of the existing checklist
         append_checklist_items: Add these items to the end of the existing checklist
     """
